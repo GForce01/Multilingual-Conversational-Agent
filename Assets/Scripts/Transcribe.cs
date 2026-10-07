@@ -32,7 +32,7 @@ public class Transcribe : MonoBehaviour
     /// Set your prefered device name here to auto select microphone, if unsure, test run for once and check the log of all device names
     /// </summary>
     [SerializeField] private string[] preferredDeviceNames;
-    private string deviceName;
+    [SerializeField]private string deviceName;
     private bool isRecording = false;
     // Recording should be disabled soon as the transcription starts and only be re-enabled when the agent finishes speaking or upon error
     [SerializeField]
@@ -126,16 +126,20 @@ public class Transcribe : MonoBehaviour
                     bool foundPreferredDevice = false;
                     for (int i = 0; i < Microphone.devices.Length; i++)
                     {
-                        Debug.Log(Microphone.devices[i]);
                         string device = Microphone.devices[i].ToUpper();
                         foreach (var preferredName in preferredDeviceNames)
                         {
                             if (device.Contains(preferredName.ToUpper()))
                             {
                                 deviceName = Microphone.devices[i];
+                                Debug.Log("-> Preferred microphone found: " + deviceName);
                                 foundPreferredDevice = true;
                                 break;
                             }
+                        }
+                        if (foundPreferredDevice)
+                        {
+                            break;
                         }
                     }
                     if (!foundPreferredDevice)
