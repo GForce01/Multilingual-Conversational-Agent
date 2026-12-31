@@ -75,6 +75,13 @@ public class Transcribe : MonoBehaviour
 
     void Start()
     {
+        // Classroom text mode skips microphone initialization and cloud transcription.
+        if (dialogueManager != null && dialogueManager.TextOnly)
+        {
+            canRecord = false;
+            enabled = false;
+            return;
+        }
         apiKey = APIKeys.APIKey;
 
         //Initialize device
@@ -187,10 +194,11 @@ public class Transcribe : MonoBehaviour
     // Public method to call when start/stop command is given
     public void OnStartButtonPressed()
     {
-        Debug.Log("record button pressed");
+        if (!isActiveAndEnabled || (!isRecording && !canRecord)) return;
         if (stopButtonCoroutine != null)
         {
             StopCoroutine(stopButtonCoroutine);
+            stopButtonCoroutine = null;
             Debug.Log("Stop button pressed again within 1 second, resuming recording.");
         }
         else
@@ -204,6 +212,7 @@ public class Transcribe : MonoBehaviour
 
     public void OnStopButtonPressed()
     {
+        if (!isRecording || stopButtonCoroutine != null) return;
         stopButtonCoroutine = StartCoroutine(HandleStopButtonPress());
     }
 
@@ -371,21 +380,37 @@ public class Transcribe : MonoBehaviour
 
     IEnumerator UploadRecording()
     {
+        if (string.IsNullOrEmpty(apiKey) || dialogueManager == null)
+        {
+            canRecord = true;
+            Debug.LogError("Speech input requires OPENAI_API_KEY and a dialogue manager.");
+            yield break;
+        }
         isUploading = true;
         string filePath = Path.Combine(Application.persistentDataPath, "recorded.wav");
-        SaveWav(filePath, audioClip);
-
-        byte[] audioData = File.ReadAllBytes(filePath);
+        byte[] audioData;
+        try
+        {
+            SaveWav(filePath, audioClip);
+            audioData = File.ReadAllBytes(filePath);
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            Debug.LogError(error.Message);
+            isUploading = false;
+            canRecord = true;
+            yield break;
+        }
 
         // This post will contain file and text fields, so we need to store it in a form
         WWWForm form = new WWWForm();
 
         // Setting up the form fields
         form.AddBinaryData("file", audioData, "recorded.wav", "audio/wav");
-        form.AddField("model", model);
+        form.AddField("model", translate ? "whisper-1" : model);
 
         string lang = GetLanguageCode(languageMode);
-        if (!string.IsNullOrEmpty(lang))    // Do not add language field if set to auto-detect
+        if (!translate && !string.IsNullOrEmpty(lang))    // Do not add language field if set to auto-detect
         {
             form.AddField("language", lang);
         }
@@ -396,24 +421,24 @@ public class Transcribe : MonoBehaviour
 
         using (UnityWebRequest request = UnityWebRequest.Post(url, form))
         {
+            request.timeout = 60;
             request.SetRequestHeader("Authorization", "Bearer " + apiKey);
 
             yield return request.SendWebRequest();
 
             if (request.result == UnityWebRequest.Result.Success)
             {
-                Debug.Log("Transcribe success");
-                string result = request.downloadHandler.text;
-                Debug.Log("Returned Json��" + result);   // Display the JSON
-
-                // The result is in JSON format, this is to parse it to extract the transcribed text
-                // Details of FromJson https://docs.unity3d.com/ScriptReference/JsonUtility.FromJson.html
-                WhisperResponse response = JsonUtility.FromJson<WhisperResponse>(result);
-
-                // Trigger dialogue generation if the transcription is successful
-                if (response != null && !string.IsNullOrEmpty(response.text))
+                WhisperResponse response = null;
+                try
                 {
-                    Debug.Log("Extracted text��" + response.text);   //Display the actual text
+                    response = JsonUtility.FromJson<WhisperResponse>(request.downloadHandler.text);
+                }
+                catch (ArgumentException)
+                {
+                    // Handle malformed responses like empty transcripts.
+                }
+                if (!string.IsNullOrWhiteSpace(response?.text))
+                {
                     dialogueManager.GenerateDialogue(response.text);
                 }
                 else
@@ -425,31 +450,15 @@ public class Transcribe : MonoBehaviour
             else
             {
                 canRecord = true;
-                string responseBody = request.downloadHandler != null ? request.downloadHandler.text : "<no-body>";
-                string requestId = request.GetResponseHeader("x-request-id");
-                string limitReq = request.GetResponseHeader("x-ratelimit-limit-requests");
-                string remainReq = request.GetResponseHeader("x-ratelimit-remaining-requests");
-                string resetReq = request.GetResponseHeader("x-ratelimit-reset-requests");
-
-                Debug.LogError(
-                    "Transcribe failed " +
-                    $"status={(int)request.responseCode} " +
-                    $"error={request.error} " +
-                    $"x-request-id={requestId} " +
-                    $"rate-limit={limitReq} " +
-                    $"remaining={remainReq} " +
-                    $"reset={resetReq} " +
-                    $"body={responseBody}"
-                );
+                Debug.LogError($"Transcribe failed: HTTP {request.responseCode} {request.error}");
             }
 
+            isUploading = false;
             if (File.Exists(filePath))
             {
                 File.Delete(filePath);
             }
         }
-        isUploading = false;
-        
     }
 
     /// <summary>

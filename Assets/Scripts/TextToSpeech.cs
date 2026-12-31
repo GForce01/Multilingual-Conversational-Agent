@@ -32,19 +32,6 @@ public class TextToSpeech : MonoBehaviour
     [SerializeField]
     private Voice selectedVoice = Voice.alloy;
 
-    // List of supported emotions, this should match the JSON schema defined in LLMDialogueManager
-    public enum Emotion
-    {
-        neutral,
-        happy,
-        sad,
-        angry,
-        surprised,
-        confused
-    }
-
-    string emotionCache;
-
     public delegate void AudioPlaybackHandler(bool isPlaying);
     public static event AudioPlaybackHandler OnAudioPlayback;
 
@@ -55,6 +42,12 @@ public class TextToSpeech : MonoBehaviour
 
     public void CreateSpeech(string message, string emotion)
     {
+        if (string.IsNullOrEmpty(apiKey) || dialogueManager == null || audioSource == null || avatarState == null)
+        {
+            Debug.LogError("Speech output requires OPENAI_API_KEY and assigned scene references.");
+            OnAudioPlayback?.Invoke(false);
+            return;
+        }
         dialogueManager.HandleEmotion(emotion);
         StartCoroutine(SendTTSRequest(message));
     }
@@ -71,7 +64,8 @@ public class TextToSpeech : MonoBehaviour
 
         string jsonPayload = JsonUtility.ToJson(ttsRequest);
 
-        UnityWebRequest request = new UnityWebRequest(ttsApiUrl, "POST");
+        using var request = new UnityWebRequest(ttsApiUrl, "POST");
+        request.timeout = 60;
         byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonPayload);
         request.uploadHandler = new UploadHandlerRaw(bodyRaw);
         request.downloadHandler = new DownloadHandlerBuffer();
@@ -93,11 +87,20 @@ public class TextToSpeech : MonoBehaviour
 
             // Save the audio data to a local file
             string filePath = Path.Combine(Application.persistentDataPath, "speech.mp3");
-            File.WriteAllBytes(filePath, audioData);
+            try
+            {
+                File.WriteAllBytes(filePath, audioData);
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                Debug.LogError(error.Message);
+                OnAudioPlayback?.Invoke(false);
+                yield break;
+            }
             Debug.Log("Audio saved to: " + filePath);
 
             // Play the saved audio file
-            StartCoroutine(PlayAudioClip("file://" + filePath));
+            StartCoroutine(PlayAudioClip(new Uri(filePath).AbsoluteUri));
         }
     }
 
@@ -116,6 +119,11 @@ public class TextToSpeech : MonoBehaviour
             else
             {
                 AudioClip clip = DownloadHandlerAudioClip.GetContent(www);
+                if (clip == null)
+                {
+                    OnAudioPlayback?.Invoke(false);
+                    yield break;
+                }
                 audioSource.clip = clip;
                 audioSource.Play();
                 Debug.Log("Playing Audio");
@@ -127,19 +135,17 @@ public class TextToSpeech : MonoBehaviour
                 // Play animation based on emotion
                 dialogueManager.StartTalkingAnimation();
 
-                yield return new WaitForSeconds(clip.length);
-
-                // Clean up the audio file
-                if (File.Exists(filePath))
-                {
-                    File.Delete(filePath);
-                }
+                // Match the actual playback, including changes to pitch and time scale.
+                yield return new WaitWhile(() => audioSource.isPlaying);
                 // Stop animation
                 dialogueManager.StopTalkingAnimation();
 
                 // Restore recording
                 OnAudioPlayback?.Invoke(false);
                 avatarState.isTalking = false;
+                audioSource.clip = null;
+                Destroy(clip);
+                File.Delete(new Uri(filePath).LocalPath);
             }
         }
     }
