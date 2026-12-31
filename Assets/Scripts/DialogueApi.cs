@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-public enum DialogueProvider { OpenAI, Grok, Ollama }
+public enum DialogueProvider { OpenAI, Grok, Ollama, Custom }
 
 [Serializable]
 public class Message
@@ -45,8 +45,29 @@ public static class DialogueApi
         {
             case DialogueProvider.Grok: return "https://api.x.ai/v1/responses";
             case DialogueProvider.Ollama: return OllamaBase + "/api/chat";
-            default: return "https://api.openai.com/v1/chat/completions";
+            case DialogueProvider.OpenAI: return "https://api.openai.com/v1/chat/completions";
+            default: throw new ArgumentException("Custom providers require a configured endpoint.");
         }
+    }
+
+    // Keep credentials out of URLs and restrict plaintext traffic to local exercises.
+    public static Uri CustomEndpoint(string url, bool authenticated)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var endpoint) ||
+            endpoint.UserInfo.Length > 0 || endpoint.Fragment.Length > 0 ||
+            (endpoint.Scheme != Uri.UriSchemeHttps &&
+             !(endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback && !authenticated)))
+            throw new ArgumentException("Use HTTPS or unauthenticated loopback HTTP.");
+
+        return endpoint;
+    }
+
+    public static string BuildCustom(string model, Message[] messages, int limit, bool jsonMode)
+    {
+        // Some compatible servers reject response_format. The system prompt still requests JSON.
+        var body = JObject.FromObject(new { model, messages, max_tokens = limit, stream = false });
+        if (jsonMode) body["response_format"] = new JObject { ["type"] = "json_object" };
+        return body.ToString(Formatting.None);
     }
 
     public static string Build(DialogueProvider provider, string model, Message[] messages,
@@ -72,12 +93,13 @@ public static class DialogueApi
                     model, input = messages, store = false, max_output_tokens = limit,
                     text = new { format = wrapper }
                 });
-            default:
+            case DialogueProvider.OpenAI:
                 return JsonConvert.SerializeObject(new
                 {
                     model, messages, max_completion_tokens = limit,
                     response_format = new { type = "json_schema", json_schema = wrapper }
                 });
+            default: throw new ArgumentException("Use BuildCustom for a custom provider.");
         }
     }
 
@@ -104,7 +126,12 @@ public static class DialogueApi
 
         if (reply?.Type != JTokenType.String)
             throw new JsonException("Missing or incomplete reply.");
-        var data = JObject.Parse((string)reply);
+        return ParseContent((string)reply);
+    }
+
+    public static ActualResponse ParseContent(string content)
+    {
+        var data = JObject.Parse(content);
         if (data["content"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)data["content"]))
             throw new JsonException("Expected spoken text.");
 

@@ -35,6 +35,44 @@ Ollama uses local HTTP. The project allows HTTP in the Editor and development bu
 
 Disable **Text Only** before pressing Play. Both scenes use OpenAI for transcription and speech synthesis, so voice mode requires `OPENAI_API_KEY` even with Grok or Ollama dialogue. Grok voice mode requires both keys. For a shared classroom deployment, keep provider credentials on a server you control.
 
+## Connect your own dialogue API
+
+Select **Custom** in AIManager → LLM Dialogue Manager. Set **Custom Endpoint** to the full POST URL, including the route. Use HTTPS for remote services. For a local exercise, unauthenticated HTTP on loopback works in the Editor and development builds. Use the final URL directly because the client does not follow redirects.
+
+- For a Chat Completions-compatible server, set **Custom Model** and leave **Custom Adapter** empty. The request includes `model`, `messages`, `max_tokens` and `stream: false`. Enable **Custom Json Mode** only if the server supports `response_format: {"type":"json_object"}`. The server should return JSON text in `choices[0].message.content`, for example `{"choices":[{"message":{"content":"{\"content\":\"Hello!\",\"emotion\":\"happy\"}"}}]}`.
+- If the server requires authentication, enable **Custom Use Api Key** and set `CUSTOM_API_KEY` in the Unity process environment. The default header is `Authorization` with the prefix `Bearer ` (including the space). For a raw API key, set **Custom Key Header** to `X-API-Key` and clear **Custom Key Prefix**. Keep credentials out of scene files and URLs.
+
+### Use your own JSON fields
+
+Save the example as `Assets/Scripts/StudentDialogueAdapter.cs`, add it to AIManager, and drag the component into **Custom Adapter**. This example sends `history` and `limit` and expects `{"say":"Hello!","mood":"happy"}`. It can leave **Custom Model** blank. Adapt the two methods to your server. The manager handles JSON POST, authentication, history and animation.
+
+```csharp
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+public class StudentDialogueAdapter : CustomDialogueAdapter
+{
+    public override string BuildRequest(string model, Message[] messages, int tokenLimit)
+    {
+        // Send the full context, including the system prompt and the current user turn.
+        return JsonConvert.SerializeObject(new { history = messages, limit = tokenLimit });
+    }
+
+    public override ActualResponse ParseReply(string responseBody)
+    {
+        // Translate the server's field names into the avatar's vocabulary.
+        var data = JObject.Parse(responseBody);
+        return new ActualResponse
+        {
+            content = (string)data["say"],
+            emotion = (string)data["mood"]
+        };
+    }
+}
+```
+
+Try **Text Only** first. For voice mode, the OpenAI speech requirements above still apply.
+
 ## Setting up the Transcribe service
 First, locate the Transcribe component on the AIManager; there are various settings that might be worth playing with. The Model field shows the name of the model called for the transcription task. 'gpt-4o-transcribe' is fine. The trim settings control how slience were trimed from the recording.
 

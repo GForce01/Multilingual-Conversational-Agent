@@ -20,20 +20,32 @@ public class LLMDialogueManager : MonoBehaviour
     [SerializeField] private string chosenModel = "gpt-4o";
     [SerializeField] private string grokModel = "grok-4.7";
     [SerializeField] private string ollamaModel = "";
+    [SerializeField] private bool textOnly;
+
+    [Header("Custom API")]
+    [SerializeField] private string customEndpoint = "";
+    [SerializeField] private string customModel = "";
+    [SerializeField] private bool customJsonMode;
+    [SerializeField] private bool customUseApiKey;
+    [SerializeField] private string customKeyHeader = "Authorization";
+    [SerializeField] private string customKeyPrefix = "Bearer ";
+    [SerializeField] private CustomDialogueAdapter customAdapter;
+
     private List<string> localModels = new List<string>();
     private Vector2 modelScroll;
     private bool refreshing;
     private string modelStatus = "";
-    [SerializeField] private bool textOnly;
     public bool TextOnly => textOnly;
     private bool pending;
     private int session;
     private string input = "";
     private string preview = "";
     private string Model => provider == DialogueProvider.Grok ? grokModel :
-        provider == DialogueProvider.Ollama ? ollamaModel : chosenModel;
+        provider == DialogueProvider.Ollama ? ollamaModel :
+        provider == DialogueProvider.Custom ? customModel : chosenModel;
 
-    // Maximum number of messages to keep in the conversation history
+    [Header("Conversation")]
+    // Maximum number of completed turns to keep in the conversation history
     [SerializeField] private int conversationLimit = 10;
     [SerializeField] private int tokenLimit = 400;
 
@@ -112,8 +124,11 @@ public class LLMDialogueManager : MonoBehaviour
             DrawOllamaModels();
         else
             GUILayout.Label(provider + " / " + Model);
+        if (provider == DialogueProvider.Custom && customAdapter == null && string.IsNullOrWhiteSpace(Model))
+            GUILayout.Label("Set Custom Model in the Inspector.");
         input = GUILayout.TextField(input, 1000);
-        GUI.enabled = !pending && !string.IsNullOrWhiteSpace(input) && !string.IsNullOrWhiteSpace(Model);
+        bool ready = !string.IsNullOrWhiteSpace(Model) || (provider == DialogueProvider.Custom && customAdapter != null);
+        GUI.enabled = !pending && !string.IsNullOrWhiteSpace(input) && ready;
         if (GUILayout.Button("Send"))
         {
             GenerateDialogue(input);
@@ -208,13 +223,24 @@ public class LLMDialogueManager : MonoBehaviour
     private IEnumerator SendRequest(Message user)
     {
         var current = provider;
-        var key = current == DialogueProvider.Grok ? APIKeys.GrokKey : APIKeys.APIKey;
-        if (string.IsNullOrWhiteSpace(Model))
+        bool custom = current == DialogueProvider.Custom;
+        var adapter = custom ? customAdapter : null;
+        string key = null;
+        if (custom && customUseApiKey) key = Environment.GetEnvironmentVariable("CUSTOM_API_KEY")?.Trim();
+        if (current == DialogueProvider.OpenAI) key = APIKeys.APIKey;
+        if (current == DialogueProvider.Grok) key = APIKeys.GrokKey;
+
+        if (string.IsNullOrWhiteSpace(Model) && adapter == null)
         {
             Fail("Choose a model for " + current);
             yield break;
         }
-        if (current != DialogueProvider.Ollama && string.IsNullOrEmpty(key))
+        if (custom && customUseApiKey && string.IsNullOrEmpty(key))
+        {
+            Fail("Set CUSTOM_API_KEY");
+            yield break;
+        }
+        if (!custom && current != DialogueProvider.Ollama && string.IsNullOrEmpty(key))
         {
             Fail(current == DialogueProvider.Grok ? "Set XAI_API_KEY" : "Set OPENAI_API_KEY");
             yield break;
@@ -223,35 +249,62 @@ public class LLMDialogueManager : MonoBehaviour
         // Commit only complete turns. A retry should never resend a failed utterance.
         var messages = new List<Message>(conversationHistory) { user };
         string payload;
+        string endpoint;
         try
         {
-            payload = DialogueApi.Build(current, Model.Trim(), messages.ToArray(), Mathf.Max(1, tokenLimit), jsonSchema);
+            var turns = messages.ToArray();
+            int limit = Mathf.Max(1, tokenLimit);
+            string model = Model?.Trim() ?? "";
+            if (custom)
+            {
+                endpoint = DialogueApi.CustomEndpoint(customEndpoint, customUseApiKey).AbsoluteUri;
+                payload = adapter != null
+                    ? adapter.BuildRequest(model, turns, limit)
+                    : DialogueApi.BuildCustom(model, turns, limit, customJsonMode);
+            }
+            else
+            {
+                endpoint = DialogueApi.Endpoint(current);
+                payload = DialogueApi.Build(current, model, turns, limit, jsonSchema);
+            }
         }
-        catch (JsonException)
+        catch (Exception error) when (custom || error is JsonException)
         {
-            Fail("Invalid dialogue schema");
+            Fail(custom ? "Check custom endpoint and request format" : "Invalid dialogue schema");
             yield break;
         }
 
         int version = session;
-        using (var request = new UnityWebRequest(DialogueApi.Endpoint(current), "POST"))
+        using (var request = new UnityWebRequest(endpoint, "POST"))
         {
             request.timeout = 120;
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                Fail("Empty dialogue request");
+                yield break;
+            }
             request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(payload));
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
-            if (current != DialogueProvider.Ollama)
-                request.SetRequestHeader("Authorization", "Bearer " + key);
 
             // Unity can reject HTTP before a request starts in a release build.
             UnityWebRequestAsyncOperation operation;
             try
             {
+                if (custom)
+                {
+                    // Never forward a custom credential to a redirect target.
+                    request.redirectLimit = 0;
+                    if (customUseApiKey)
+                        request.SetRequestHeader(customKeyHeader, customKeyPrefix + key);
+                }
+                else if (current != DialogueProvider.Ollama)
+                    request.SetRequestHeader("Authorization", "Bearer " + key);
                 operation = request.SendWebRequest();
             }
-            catch (InvalidOperationException error)
+            catch (Exception error) when (error is InvalidOperationException || error is ArgumentException)
             {
-                Fail(error.Message);
+                Fail(custom ? "Check custom API headers and connection settings" : error.Message);
                 yield break;
             }
             yield return operation;
@@ -269,9 +322,13 @@ public class LLMDialogueManager : MonoBehaviour
             ActualResponse reply;
             try
             {
-                reply = DialogueApi.Parse(current, request.downloadHandler.text);
+                reply = adapter != null
+                    ? adapter.ParseReply(request.downloadHandler.text)
+                    : DialogueApi.Parse(current, request.downloadHandler.text);
+                if (string.IsNullOrWhiteSpace(reply?.content))
+                    throw new JsonException("Empty dialogue reply.");
             }
-            catch (JsonException)
+            catch (Exception error) when (custom || error is JsonException)
             {
                 Fail("Invalid or incomplete dialogue reply");
                 yield break;
