@@ -18,15 +18,16 @@ Open `Assets/Scene/NonVRScene.unity` and select **AIManager → LLM Dialogue Man
 | --- | --- | --- |
 | OpenAI (default) | Chosen Model | Set `OPENAI_API_KEY`. The scenes use `gpt-4o`. |
 | Grok | Grok Model | Set `XAI_API_KEY`. The default is `grok-4.7`. Choose a model available to your account that supports [structured outputs](https://docs.grok.com/developers/model-capabilities/text/structured-outputs). |
-| Ollama | Ollama Model | Start Ollama and use an exact tag from `ollama list`. For the default, run `ollama pull qwen3:4b`. The [local API](https://docs.ollama.com/api/chat) runs on `127.0.0.1:11434`. |
+| Ollama | Ollama Model | Start Ollama. Choose any installed chat model that supports structured JSON. In voice mode, enter its exact tag from `ollama list` before pressing Play. The [local API](https://docs.ollama.com/api/chat) runs on `127.0.0.1:11434`. |
 
 Set keys in the environment of the Unity Editor process. Restart the editor after changing them. If launching through Hub, quit Hub first so the new process inherits the variables. Remove any old key from `Assets/Scripts/APIKeys.cs`. If you previously followed the old setup, run `git update-index --no-assume-unchanged Assets/Scripts/APIKeys.cs` before updating your checkout.
 
 ### Text exercise
 
 1. Enable **Text Only** and **Play Emotion Animations**. Press Play. Ollama in this mode requires no API keys, microphone or cloud speech services.
-2. Type “I just won the competition!” in the Game view and press **Send**. Compare the reply and emotion with Kevin's animation. Each preview lasts three seconds.
-3. Try “I lost my wallet” and compare the result. **Clear** resets the conversation. The model picks one of six existing Animator states. Try changing the system prompt to explore how context affects that choice.
+2. With Ollama, select a local model in the Game view or type its tag. **Refresh** reloads the list after installation. You can also prefill the model field in the Inspector. Switching models keeps the conversation until you press **Clear**.
+3. Type “I just won the competition!” in the Game view and press **Send**. Compare the reply and emotion with Kevin's animation. Each preview lasts three seconds.
+4. Try “I lost my wallet” and compare the result. **Clear** resets the conversation. The model picks one of six existing Animator states. Try changing the system prompt to explore how context affects that choice.
 
 Ollama uses local HTTP. The project allows HTTP in the Editor and development builds. Use a development build for local Ollama testing. A standalone headset would need its own service at the loopback address.
 

@@ -19,7 +19,11 @@ public class LLMDialogueManager : MonoBehaviour
     [SerializeField] private DialogueProvider provider;
     [SerializeField] private string chosenModel = "gpt-4o";
     [SerializeField] private string grokModel = "grok-4.7";
-    [SerializeField] private string ollamaModel = "qwen3:4b";
+    [SerializeField] private string ollamaModel = "";
+    private List<string> localModels = new List<string>();
+    private Vector2 modelScroll;
+    private bool refreshing;
+    private string modelStatus = "";
     [SerializeField] private bool textOnly;
     public bool TextOnly => textOnly;
     private bool pending;
@@ -96,16 +100,20 @@ public class LLMDialogueManager : MonoBehaviour
     private void Start()
     {
         ClearConversation();
+        if (textOnly && provider == DialogueProvider.Ollama) StartCoroutine(RefreshModels());
         TextToSpeech.OnAudioPlayback += HandleAudioPlayback;
     }
 
     private void OnGUI()
     {
         if (!textOnly) return;
-        GUILayout.BeginArea(new Rect(12, 12, Mathf.Min(520, Screen.width - 24), 300), GUI.skin.box);
-        GUILayout.Label(provider + " / " + Model);
+        GUILayout.BeginArea(new Rect(12, 12, Mathf.Min(520, Screen.width - 24), Mathf.Min(420, Screen.height - 24)), GUI.skin.box);
+        if (provider == DialogueProvider.Ollama)
+            DrawOllamaModels();
+        else
+            GUILayout.Label(provider + " / " + Model);
         input = GUILayout.TextField(input, 1000);
-        GUI.enabled = !pending && !string.IsNullOrWhiteSpace(input);
+        GUI.enabled = !pending && !string.IsNullOrWhiteSpace(input) && !string.IsNullOrWhiteSpace(Model);
         if (GUILayout.Button("Send"))
         {
             GenerateDialogue(input);
@@ -113,8 +121,61 @@ public class LLMDialogueManager : MonoBehaviour
         }
         GUI.enabled = true;
         if (GUILayout.Button("Clear")) ClearConversation();
-        GUILayout.Label(preview);
+        GUILayout.Label(preview, new GUIStyle(GUI.skin.label) { wordWrap = true, richText = false });
         GUILayout.EndArea();
+    }
+
+    private void DrawOllamaModels()
+    {
+        // Discovery is optional. A student can type a tag even when listing fails.
+        GUI.enabled = !pending;
+        GUILayout.BeginHorizontal();
+        GUILayout.Label("Ollama model");
+        ollamaModel = GUILayout.TextField(ollamaModel);
+        GUI.enabled = !pending && !refreshing;
+        if (GUILayout.Button("Refresh")) StartCoroutine(RefreshModels());
+        GUILayout.EndHorizontal();
+        GUI.enabled = !pending;
+        if (localModels.Count > 0)
+        {
+            modelScroll = GUILayout.BeginScrollView(modelScroll, GUILayout.Height(90));
+            foreach (string name in localModels)
+            {
+                if (GUILayout.Button(name)) ollamaModel = name;
+            }
+            GUILayout.EndScrollView();
+        }
+        else
+        {
+            GUILayout.Label(modelStatus);
+        }
+        GUI.enabled = true;
+    }
+
+    private IEnumerator RefreshModels()
+    {
+        refreshing = true;
+        modelStatus = "Checking local models...";
+        localModels.Clear();
+        using var request = UnityWebRequest.Get(DialogueApi.OllamaBase + "/api/tags");
+        request.timeout = 5;
+        yield return request.SendWebRequest();
+        refreshing = false;
+        if (request.result != UnityWebRequest.Result.Success)
+        {
+            modelStatus = "Start Ollama and refresh, or enter a tag manually.";
+            yield break;
+        }
+
+        try
+        {
+            localModels = DialogueApi.OllamaModels(request.downloadHandler.text);
+            modelStatus = "No models installed. Install a chat model and refresh.";
+        }
+        catch (JsonException)
+        {
+            modelStatus = "Cannot read the model list. Enter a tag manually.";
+        }
     }
 
     void OnDestroy()

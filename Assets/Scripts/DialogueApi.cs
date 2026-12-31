@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -20,12 +21,30 @@ public class ActualResponse
 // Keep provider-specific envelopes independent of the Unity scene and audio lifecycle.
 public static class DialogueApi
 {
+    public const string OllamaBase = "http://127.0.0.1:11434";
+
+    public static List<string> OllamaModels(string body)
+    {
+        // Preserve the exact tags, including custom model names and namespaces.
+        if (!(JObject.Parse(body)["models"] is JArray models))
+            throw new JsonException("Missing Ollama model list.");
+
+        var names = new List<string>();
+        foreach (var item in models)
+        {
+            var name = (item as JObject)?["name"];
+            if (name?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)name))
+                names.Add((string)name);
+        }
+        return names;
+    }
+
     public static string Endpoint(DialogueProvider provider)
     {
         switch (provider)
         {
             case DialogueProvider.Grok: return "https://api.x.ai/v1/responses";
-            case DialogueProvider.Ollama: return "http://127.0.0.1:11434/api/chat";
+            case DialogueProvider.Ollama: return OllamaBase + "/api/chat";
             default: return "https://api.openai.com/v1/chat/completions";
         }
     }
