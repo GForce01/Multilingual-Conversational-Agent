@@ -11794,7 +11794,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: bc4dab70a5e433d48af60a489a601add, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::TTS
+  m_EditorClassIdentifier: Assembly-CSharp::TextToSpeech
   dialogueManager: {fileID: 347361753}
   avatarState: {fileID: 5866666019853322229}
   audioSource: {fileID: 2063006314}
